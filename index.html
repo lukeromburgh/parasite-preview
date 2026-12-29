@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Preview</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: system-ui, sans-serif;
+        background: #14121f;
+        color: #f4f1ea;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+      }
+      form {
+        width: min(22rem, 100vw - 3rem);
+        display: grid;
+        gap: 0.75rem;
+      }
+      h1 {
+        margin: 0 0 0.5rem;
+        font-size: 1.1rem;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      label {
+        font-size: 0.85rem;
+        color: #c9c4ba;
+      }
+      input,
+      button {
+        font: inherit;
+        padding: 0.7rem 0.85rem;
+        border-radius: 6px;
+        border: 1px solid #4a4658;
+      }
+      input {
+        background: #1f1c2c;
+        color: inherit;
+      }
+      input:focus-visible,
+      button:focus-visible {
+        outline: 2px solid #e8c27a;
+        outline-offset: 2px;
+      }
+      button {
+        background: #e8c27a;
+        color: #14121f;
+        border-color: #e8c27a;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: progress;
+      }
+      p {
+        margin: 0;
+        min-height: 1.4em;
+        font-size: 0.9rem;
+        color: #f0a8a0;
+      }
+    </style>
+  </head>
+  <body>
+    <form id="unlock">
+      <h1>This preview is private</h1>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required autofocus />
+      <button type="submit">View preview</button>
+      <p id="message" role="alert"></p>
+    </form>
+    <script>
+      const SCOPE = '/parasite-preview/';
+      const form = document.getElementById('unlock');
+      const input = document.getElementById('password');
+      const button = form.querySelector('button');
+      const message = document.getElementById('message');
+      const fromBase64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+      const supported = 'serviceWorker' in navigator && window.isSecureContext && crypto.subtle;
+      if (!supported) {
+        message.textContent =
+          'This browser window can’t open the preview. Please use a normal (not private) window in an up-to-date browser.';
+        button.disabled = input.disabled = true;
+      }
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        button.disabled = true;
+        message.textContent = '';
+        try {
+          const lock = await (await fetch(SCOPE + 'lock.json', { cache: 'no-cache' })).json();
+          const material = await crypto.subtle.importKey(
+            'raw',
+            new TextEncoder().encode(input.value),
+            'PBKDF2',
+            false,
+            ['deriveKey'],
+          );
+          const key = await crypto.subtle.deriveKey(
+            {
+              name: 'PBKDF2',
+              salt: fromBase64(lock.salt),
+              iterations: lock.iterations,
+              hash: 'SHA-256',
+            },
+            material,
+            { name: 'AES-GCM', length: 256 },
+            false,
+            ['decrypt'],
+          );
+          const check = fromBase64(lock.check);
+          try {
+            await crypto.subtle.decrypt(
+              {
+                name: 'AES-GCM',
+                iv: check.subarray(0, 12),
+                additionalData: new TextEncoder().encode('lock'),
+              },
+              key,
+              check.subarray(12),
+            );
+          } catch {
+            message.textContent = 'That password isn’t right.';
+            input.select();
+            return;
+          }
+          const registration = await navigator.serviceWorker.register(SCOPE + 'sw.js', {
+            scope: SCOPE,
+          });
+          await navigator.serviceWorker.ready;
+          await new Promise((resolve) => {
+            const channel = new MessageChannel();
+            channel.port1.onmessage = resolve;
+            registration.active.postMessage({ type: 'key', key }, [channel.port2]);
+          });
+          const here = new URL(location.href);
+          here.searchParams.delete('lock');
+          location.replace(here.pathname.startsWith(SCOPE) ? here.href : SCOPE);
+        } catch (error) {
+          message.textContent = 'Something went wrong. Please reload the page and try again.';
+          console.error(error);
+        } finally {
+          button.disabled = !supported;
+        }
+      });
+    </script>
+  </body>
+</html>
